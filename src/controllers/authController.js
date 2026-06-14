@@ -16,6 +16,8 @@ const buildUserResponse = (user) => ({
   avatar: user.avatar,
   isVerified: user.isVerified,
   plan: user.plan || 'free',
+  publicSlug: user.publicSlug || '',
+  calendarSyncEmail: user.calendarSyncEmail || '',
 });
 
 const sendVerificationForUser = async (user) => {

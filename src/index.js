@@ -25,6 +25,8 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const feedbackRoutes = require('./routes/feedbackRoutes');
 const billingRoutes = require('./routes/billingRoutes');
 const scheduleRoutes = require('./routes/scheduleRoutes');
+const featureRoutes = require('./routes/featureRoutes');
+const publicRoutes = require('./routes/publicRoutes');
 
 connectDB();
 
@@ -68,6 +70,8 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/feedback', feedbackRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/schedules', scheduleRoutes);
+app.use('/api/features', featureRoutes);
+app.use('/api/public', publicRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

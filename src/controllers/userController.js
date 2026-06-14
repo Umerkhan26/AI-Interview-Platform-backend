@@ -2,7 +2,7 @@ const User = require('../models/User');
 const Profile = require('../models/Profile');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const { uploadBuffer, deleteFile } = require('../services/cloudinaryService');
-const asyncHandler = require('../utils/asyncHandler');
+const { logAudit } = require('../utils/auditLog');
 
 const updateProfile = asyncHandler(async (req, res) => {
   const { bio, phone, location, skills, experience, education, linkedin, github, portfolio, company, position } = req.body;
@@ -76,6 +76,12 @@ const updateUserStatus = asyncHandler(async (req, res) => {
 
   if (!user) return sendError(res, 404, 'User not found');
 
+  await logAudit(req.user._id, 'user.status_update', {
+    targetType: 'User',
+    targetId: user._id,
+    details: { isActive: req.body.isActive, email: user.email },
+  });
+
   sendResponse(res, 200, true, 'User status updated', { user });
 });
 
@@ -109,6 +115,12 @@ const updateUserPlan = asyncHandler(async (req, res) => {
 
   if (!user) return sendError(res, 404, 'User not found');
   if (user.role === 'admin') return sendError(res, 400, 'Cannot change admin plan');
+
+  await logAudit(req.user._id, 'user.plan_update', {
+    targetType: 'User',
+    targetId: user._id,
+    details: { plan, email: user.email },
+  });
 
   sendResponse(res, 200, true, 'User plan updated', { user });
 });

@@ -53,6 +53,8 @@ const enrichApplicant = async (user, job, application) => {
     jobInterviewStatus: jobInterview?.status,
     hireScore,
     recruiterNotes: application?.recruiterNotes || '',
+    manualScore: application?.manualScore,
+    scorecardNotes: application?.scorecardNotes || '',
     appliedAt,
     applicationId: application?._id,
   };

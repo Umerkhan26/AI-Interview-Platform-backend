@@ -13,6 +13,13 @@ const applicationSchema = new mongoose.Schema(
     matchScore: { type: Number, default: 0 },
     recruiterNotes: { type: String, default: '' },
     interviewInviteSent: { type: Boolean, default: false },
+    manualScore: { type: Number, min: 0, max: 100 },
+    scorecardNotes: { type: String, default: '' },
+    stage: {
+      type: String,
+      enum: ['applied', 'screening', 'interview', 'offer', 'hired', 'rejected'],
+      default: 'applied',
+    },
   },
   { timestamps: true }
 );
