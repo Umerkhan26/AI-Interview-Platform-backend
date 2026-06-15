@@ -1,12 +1,5 @@
 const { body } = require('express-validator');
-
-const JOB_ROLES = [
-  'React Developer',
-  'Node.js Developer',
-  'Full Stack Developer',
-  'Frontend Developer',
-  'Backend Developer',
-];
+const { INTERVIEW_ROLES: JOB_ROLES } = require('../config/roles');
 
 const jobFields = [
   body('title').trim().notEmpty().withMessage('Title is required').isLength({ min: 3, max: 120 }),

@@ -1,12 +1,5 @@
 const { body } = require('express-validator');
-
-const ROLES = [
-  'React Developer',
-  'Node.js Developer',
-  'Full Stack Developer',
-  'Frontend Developer',
-  'Backend Developer',
-];
+const { INTERVIEW_ROLES: ROLES } = require('../config/roles');
 
 const startInterviewRules = [
   body('role')

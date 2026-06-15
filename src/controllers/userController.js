@@ -3,6 +3,7 @@ const Profile = require('../models/Profile');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const { uploadBuffer, deleteFile } = require('../services/cloudinaryService');
 const { logAudit } = require('../utils/auditLog');
+const asyncHandler = require('../utils/asyncHandler');
 
 const updateProfile = asyncHandler(async (req, res) => {
   const { bio, phone, location, skills, experience, education, linkedin, github, portfolio, company, position } = req.body;
@@ -28,7 +29,7 @@ const uploadAvatar = asyncHandler(async (req, res) => {
     await deleteFile(user.avatarPublicId).catch(() => {});
   }
 
-  const result = await uploadBuffer(req.file.buffer, 'avatars', 'image');
+  const result = await uploadBuffer(req.file.buffer, 'avatars', 'image', req.file.originalname);
   user.avatar = result.secure_url;
   user.avatarPublicId = result.public_id;
   await user.save();

@@ -6,38 +6,19 @@ const Job = require('../models/Job');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const asyncHandler = require('../utils/asyncHandler');
 
-const PREP_DATA = {
-  'React Developer': {
-    tips: ['Review hooks lifecycle', 'Practice component composition', 'Know state management patterns'],
-    checklist: ['Set up quiet environment', 'Test camera/mic', 'Review job description', 'Prepare STAR stories'],
-    sampleQuestions: ['Explain useEffect cleanup', 'How do you optimize re-renders?', 'Describe your last React project'],
-  },
-  'Node.js Developer': {
-    tips: ['Understand event loop', 'Know Express middleware', 'Practice async error handling'],
-    checklist: ['Review REST API design', 'Prepare system design basics', 'Check internet stability'],
-    sampleQuestions: ['Explain middleware chain', 'How do you handle DB connection pooling?', 'Describe authentication approach'],
-  },
-  'Full Stack Developer': {
-    tips: ['Balance frontend + backend depth', 'Know deployment basics', 'Practice end-to-end thinking'],
-    checklist: ['Review full project architecture', 'Prepare debugging examples', 'Test screen sharing if needed'],
-    sampleQuestions: ['Design a URL shortener', 'How do you structure a monorepo?', 'Explain CI/CD pipeline'],
-  },
-  'Frontend Developer': {
-    tips: ['CSS layout mastery', 'Accessibility awareness', 'Performance metrics'],
-    checklist: ['Review responsive design', 'Prepare portfolio walkthrough'],
-    sampleQuestions: ['Explain CSS specificity', 'What is CLS and how to fix it?', 'Compare flex vs grid'],
-  },
-  'Backend Developer': {
-    tips: ['Database indexing', 'Caching strategies', 'API security'],
-    checklist: ['Review SQL vs NoSQL tradeoffs', 'Prepare scaling examples'],
-    sampleQuestions: ['Explain database transactions', 'How would you design rate limiting?', 'Describe microservices pros/cons'],
-  },
-};
+const { getPrepHubData, INTERVIEW_ROLES, ROLE_CATEGORIES } = require('../config/roles');
 
 const getPrepHub = asyncHandler(async (req, res) => {
   const role = req.query.role || 'Full Stack Developer';
-  const data = PREP_DATA[role] || PREP_DATA['Full Stack Developer'];
+  const data = getPrepHubData(role);
   sendResponse(res, 200, true, 'Prep hub fetched', { role, ...data });
+});
+
+const getRoleCatalog = asyncHandler(async (req, res) => {
+  sendResponse(res, 200, true, 'Role catalog fetched', {
+    roles: INTERVIEW_ROLES,
+    categories: ROLE_CATEGORIES,
+  });
 });
 
 const getPracticeAnalytics = asyncHandler(async (req, res) => {
@@ -185,6 +166,7 @@ const updateCalendarSync = asyncHandler(async (req, res) => {
 
 module.exports = {
   getPrepHub,
+  getRoleCatalog,
   getPracticeAnalytics,
   getSkillProgress,
   getPortfolio,

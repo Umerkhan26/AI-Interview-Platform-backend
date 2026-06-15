@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { INTERVIEW_ROLES } = require('../config/roles');
 
 const jobSchema = new mongoose.Schema(
   {
@@ -7,13 +8,7 @@ const jobSchema = new mongoose.Schema(
     description: { type: String, required: true },
     role: {
       type: String,
-      enum: [
-        'React Developer',
-        'Node.js Developer',
-        'Full Stack Developer',
-        'Frontend Developer',
-        'Backend Developer',
-      ],
+      enum: INTERVIEW_ROLES,
       required: true,
     },
     skills: [{ type: String }],

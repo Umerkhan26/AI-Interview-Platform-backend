@@ -33,7 +33,7 @@ const errorHandler = (err, req, res, next) => {
     return sendError(res, 400, err.code === 'LIMIT_FILE_SIZE' ? 'File too large (max 50MB)' : err.message);
   }
 
-  if (err.message?.includes('Unsupported file type') || err.message?.includes('extract enough text')) {
+  if (err.message?.includes('not allowed') || err.message?.includes('Unsupported file type') || err.message?.includes('extract enough text')) {
     return sendError(res, 400, err.message);
   }
 
