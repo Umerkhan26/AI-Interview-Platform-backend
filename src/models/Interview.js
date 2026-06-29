@@ -17,6 +17,16 @@ const interviewSchema = new mongoose.Schema(
     },
     currentQuestionIndex: { type: Number, default: 0 },
     totalQuestions: { type: Number, default: 0 },
+    questionGeneration: {
+      status: {
+        type: String,
+        enum: ['ready', 'generating', 'failed'],
+        default: 'ready',
+      },
+      expectedCount: { type: Number, default: 0 },
+      pendingCount: { type: Number, default: 0 },
+      error: { type: String, default: '' },
+    },
     startedAt: Date,
     completedAt: Date,
     duration: { type: Number, default: 0 },

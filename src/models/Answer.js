@@ -7,7 +7,7 @@ const answerSchema = new mongoose.Schema(
     candidate: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     answerType: {
       type: String,
-      enum: ['text', 'audio', 'video'],
+      enum: ['text', 'audio', 'video', 'voice', 'conversation'],
       default: 'text',
     },
     textAnswer: { type: String, default: '' },
@@ -29,6 +29,16 @@ const answerSchema = new mongoose.Schema(
       evaluatedAt: Date,
     },
     isEvaluated: { type: Boolean, default: false },
+    conversation: {
+      turns: [
+        {
+          role: { type: String, enum: ['assistant', 'user'] },
+          content: String,
+          type: { type: String, default: '' },
+        },
+      ],
+      status: { type: String, enum: ['follow_up', 'wrap_up', ''], default: '' },
+    },
   },
   { timestamps: true }
 );

@@ -31,6 +31,7 @@ const profileSchema = new mongoose.Schema(
     portfolio: { type: String, default: '' },
     company: { type: String, default: '' },
     position: { type: String, default: '' },
+    onboardingCompleted: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

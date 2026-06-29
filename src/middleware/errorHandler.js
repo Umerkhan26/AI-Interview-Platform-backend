@@ -1,7 +1,16 @@
 const { sendError } = require('../utils/apiResponse');
+const { captureException } = require('../utils/sentry');
 
 const errorHandler = (err, req, res, next) => {
   console.error(err.stack);
+
+  if (!err.isOperational && (err.statusCode || 500) >= 500) {
+    captureException(err, {
+      path: req.originalUrl,
+      method: req.method,
+      userId: req.user?._id?.toString(),
+    });
+  }
 
   if (err.name === 'ValidationError') {
     const errors = Object.values(err.errors).map((e) => e.message);

@@ -34,25 +34,22 @@ const sendVerificationForUser = async (user) => {
 };
 
 const register = asyncHandler(async (req, res) => {
-  const { name, email, password, role } = req.body;
+  const { name, email, password } = req.body;
 
   const existingUser = await User.findOne({ email });
   if (existingUser) {
     return sendError(res, 400, 'Email already registered');
   }
 
-  const allowedRoles = ['candidate', 'recruiter', 'admin'];
-  const userRole = allowedRoles.includes(role) ? role : 'candidate';
-
   const user = await User.create({
     name,
     email,
     password,
-    role: userRole,
+    role: 'candidate',
     isVerified: false,
   });
 
-  await Profile.create({ user: user._id });
+  await Profile.create({ user: user._id, onboardingCompleted: false });
 
   try {
     await sendVerificationForUser(user);
@@ -97,7 +94,7 @@ const login = asyncHandler(async (req, res) => {
 });
 
 const googleAuth = asyncHandler(async (req, res) => {
-  const { credential, role } = req.body;
+  const { credential } = req.body;
   if (!credential) return sendError(res, 400, 'Google credential is required');
 
   let googleUser;
@@ -114,19 +111,16 @@ const googleAuth = asyncHandler(async (req, res) => {
   let isNew = false;
 
   if (!user) {
-    const allowedRoles = ['candidate', 'recruiter'];
-    const userRole = allowedRoles.includes(role) ? role : 'candidate';
-
     user = await User.create({
       name: googleUser.name,
       email: googleUser.email,
       googleId: googleUser.googleId,
       avatar: googleUser.avatar,
-      role: userRole,
+      role: 'candidate',
       isVerified: googleUser.emailVerified,
     });
 
-    await Profile.create({ user: user._id });
+    await Profile.create({ user: user._id, onboardingCompleted: false });
     isNew = true;
 
     try {

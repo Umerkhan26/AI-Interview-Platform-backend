@@ -6,10 +6,18 @@ const registerRules = [
   body('password')
     .isLength({ min: 6, max: 128 })
     .withMessage('Password must be at least 6 characters'),
+];
+
+const createUserRules = [
+  body('name').trim().notEmpty().withMessage('Name is required').isLength({ max: 100 }),
+  body('email').trim().isEmail().withMessage('Valid email is required').normalizeEmail(),
+  body('password')
+    .isLength({ min: 6, max: 128 })
+    .withMessage('Password must be at least 6 characters'),
   body('role')
     .optional()
-    .isIn(['candidate', 'recruiter', 'admin'])
-    .withMessage('Role must be candidate, recruiter, or admin'),
+    .isIn(['candidate', 'recruiter'])
+    .withMessage('Role must be candidate or recruiter'),
 ];
 
 const loginRules = [
@@ -36,6 +44,7 @@ const changePasswordRules = [
 
 module.exports = {
   registerRules,
+  createUserRules,
   loginRules,
   forgotPasswordRules,
   resetPasswordRules,

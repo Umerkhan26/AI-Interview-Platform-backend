@@ -3,7 +3,10 @@ const Profile = require('../models/Profile');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const { uploadBuffer, deleteFile } = require('../services/cloudinaryService');
 const { logAudit } = require('../utils/auditLog');
+const { cascadeDeleteUser } = require('../utils/cascadeDeleteUser');
+const { sendAccountCredentialsEmail } = require('../services/emailService');
 const asyncHandler = require('../utils/asyncHandler');
+const { parsePagination, paginationMeta } = require('../utils/pagination');
 
 const updateProfile = asyncHandler(async (req, res) => {
   const { bio, phone, location, skills, experience, education, linkedin, github, portfolio, company, position } = req.body;
@@ -39,11 +42,23 @@ const uploadAvatar = asyncHandler(async (req, res) => {
 
 const getProfile = asyncHandler(async (req, res) => {
   const profile = await Profile.findOne({ user: req.user._id });
-  sendResponse(res, 200, true, 'Profile fetched', { profile });
+  sendResponse(res, 200, true, 'Profile fetched', {
+    profile: profile || { onboardingCompleted: false },
+  });
+});
+
+const completeOnboarding = asyncHandler(async (req, res) => {
+  const profile = await Profile.findOneAndUpdate(
+    { user: req.user._id },
+    { onboardingCompleted: true },
+    { new: true, upsert: true }
+  );
+  sendResponse(res, 200, true, 'Onboarding completed', { profile });
 });
 
 const getAllUsers = asyncHandler(async (req, res) => {
-  const { role, search, page = 1, limit = 20 } = req.query;
+  const { role, search, status } = req.query;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
   const query = {};
 
   if (role) query.role = role;
@@ -57,14 +72,14 @@ const getAllUsers = asyncHandler(async (req, res) => {
   const users = await User.find(query)
     .select('-password')
     .sort({ createdAt: -1 })
-    .skip((page - 1) * limit)
-    .limit(parseInt(limit));
+    .skip(skip)
+    .limit(limit);
 
   const total = await User.countDocuments(query);
 
   sendResponse(res, 200, true, 'Users fetched', {
     users,
-    pagination: { page: parseInt(page), limit: parseInt(limit), total },
+    pagination: paginationMeta(page, limit, total),
   });
 });
 
@@ -127,20 +142,101 @@ const updateUserPlan = asyncHandler(async (req, res) => {
 });
 
 const deleteUser = asyncHandler(async (req, res) => {
-  const user = await User.findByIdAndDelete(req.params.id);
+  const user = await User.findById(req.params.id);
   if (!user) return sendError(res, 404, 'User not found');
 
-  await Profile.findOneAndDelete({ user: req.params.id });
-  sendResponse(res, 200, true, 'User deleted');
+  await cascadeDeleteUser(user._id);
+  await User.findByIdAndDelete(user._id);
+
+  await logAudit(req.user._id, 'user.delete', {
+    targetType: 'User',
+    targetId: user._id,
+    details: { email: user.email, role: user.role },
+  });
+
+  sendResponse(res, 200, true, 'User and related data deleted');
+});
+
+const createUser = asyncHandler(async (req, res) => {
+  const { name, email, password, role } = req.body;
+  const userRole = role === 'recruiter' ? 'recruiter' : 'candidate';
+
+  const existingUser = await User.findOne({ email });
+  if (existingUser) {
+    return sendError(res, 400, 'Email already registered');
+  }
+
+  const user = await User.create({
+    name,
+    email,
+    password,
+    role: userRole,
+    isVerified: true,
+    isActive: true,
+  });
+
+  await Profile.create({ user: user._id });
+
+  await logAudit(req.user._id, 'user.create', {
+    targetType: 'User',
+    targetId: user._id,
+    details: { email: user.email, role: userRole, createdByAdmin: true },
+  });
+
+  let emailSent = false;
+  try {
+    const result = await sendAccountCredentialsEmail({
+      name: user.name,
+      email: user.email,
+      password,
+      role: userRole,
+    });
+    emailSent = result?.sent === true;
+  } catch {
+    // account is created even if email fails
+  }
+
+  sendResponse(res, 201, true, `${userRole === 'recruiter' ? 'Recruiter' : 'Candidate'} account created`, {
+    user: {
+      _id: user._id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      isActive: user.isActive,
+      isVerified: user.isVerified,
+      createdAt: user.createdAt,
+    },
+    emailSent,
+  });
+});
+
+const { collectUserExportData, collectRecruiterExportData } = require('../utils/userDataExport');
+
+const exportMyData = asyncHandler(async (req, res) => {
+  const data = req.user.role === 'recruiter'
+    ? await collectRecruiterExportData(req.user._id)
+    : await collectUserExportData(req.user._id);
+
+  await logAudit(req.user._id, 'user.self_export', {
+    targetType: 'User',
+    targetId: req.user._id,
+  });
+
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', `attachment; filename="my-data-export.json"`);
+  res.send(JSON.stringify(data, null, 2));
 });
 
 module.exports = {
   updateProfile,
   uploadAvatar,
   getProfile,
+  completeOnboarding,
   changePassword,
   getAllUsers,
   updateUserStatus,
   updateUserPlan,
   deleteUser,
+  createUser,
+  exportMyData,
 };

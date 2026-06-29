@@ -37,6 +37,12 @@ const reportSchema = new mongoose.Schema(
         score: Number,
       },
     ],
+    generationStatus: {
+      type: String,
+      enum: ['ready', 'pending', 'failed'],
+      default: 'ready',
+    },
+    generationError: { type: String, default: '' },
     skillBreakdown: [
       {
         skill: String,

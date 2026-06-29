@@ -3,6 +3,8 @@ const Job = require('../models/Job');
 const User = require('../models/User');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const { pushNotification } = require('../services/notificationService');
+const { sendOfferEmail } = require('../services/recruiterEmailService');
+const { logAudit } = require('../utils/auditLog');
 const asyncHandler = require('../utils/asyncHandler');
 const { parsePagination, paginationMeta } = require('../utils/pagination');
 
@@ -65,6 +67,19 @@ const createOffer = asyncHandler(async (req, res) => {
     link: '/candidate/offers',
   });
 
+  const candidate = await User.findById(candidateId).select('name email calendarSyncEmail');
+  try {
+    await sendOfferEmail({ offer, job, candidate, recruiterId: req.user._id });
+  } catch {
+    // offer saved; email is best-effort
+  }
+
+  await logAudit(req.user._id, 'offer.create', {
+    targetType: 'Offer',
+    targetId: offer._id,
+    details: { jobId, candidateId },
+  });
+
   sendResponse(res, 201, true, 'Offer sent', { offer });
 });
 
@@ -88,6 +103,12 @@ const respondToOffer = asyncHandler(async (req, res) => {
     message: `Candidate ${status} your offer`,
     type: status === 'accepted' ? 'success' : 'info',
     link: '/recruiter/offers',
+  });
+
+  await logAudit(req.user._id, 'offer.respond', {
+    targetType: 'Offer',
+    targetId: offer._id,
+    details: { status },
   });
 
   sendResponse(res, 200, true, `Offer ${status}`, { offer });

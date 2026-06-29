@@ -136,48 +136,37 @@ ${truncate(resumeText)}`;
   return parseJSON(text);
 };
 
-const generateQuestions = async ({ role, skills, experience, resumeSummary, jobDescription = '', count = 10 }) => {
-  const prompt = `Generate ${count} interview questions for a ${role} position.
-Candidate skills: ${skills?.join(', ') || 'Not specified'}
-Experience: ${JSON.stringify(experience || [])}
-Resume summary: ${resumeSummary || 'Not available'}
-${jobDescription ? `Job description: ${jobDescription}` : ''}
+const generateQuestions = async ({
+  role,
+  skills,
+  experience,
+  resumeSummary,
+  jobDescription = '',
+  count = 10,
+  excludeTexts = [],
+}) => {
+  const excludeBlock = excludeTexts.length
+    ? `\nAvoid repeating:\n${excludeTexts.slice(0, 8).map((t, i) => `${i + 1}. ${t.slice(0, 120)}`).join('\n')}\n`
+    : '';
 
-Return ONLY valid JSON array with this structure:
-[
-  {
-    "text": "question text",
-    "type": "technical|behavioral|scenario|problem_solving",
-    "difficulty": "easy|medium|hard",
-    "category": "category name",
-    "timeLimit": 120,
-    "hints": ["hint1"]
-  }
-]
-
-Include mix of: technical (40%), behavioral (25%), scenario (20%), problem_solving (15%).`;
+  const prompt = `Generate exactly ${count} concise interview questions for ${role}.
+Skills: ${skills?.slice(0, 12).join(', ') || 'general'}
+Summary: ${truncate(resumeSummary || 'N/A', 400)}
+${jobDescription ? `Job: ${truncate(jobDescription, 500)}` : ''}
+${excludeBlock}
+Return ONLY a JSON array (no markdown):
+[{"text":"...","type":"technical|behavioral|scenario|problem_solving","difficulty":"easy|medium|hard","category":"...","timeLimit":120}]`;
 
   const text = await generateText(prompt);
   return parseJSON(text);
 };
 
 const evaluateAnswer = async ({ question, answer, questionType }) => {
-  const prompt = `Evaluate this interview answer. Return ONLY valid JSON:
-{
-  "score": 0-10,
-  "technicalAccuracy": 0-10,
-  "communicationSkills": 0-10,
-  "problemSolving": 0-10,
-  "confidenceLevel": 0-10,
-  "completeness": 0-10,
-  "strengths": ["strength1"],
-  "weaknesses": ["weakness1"],
-  "suggestions": ["suggestion1"],
-  "feedback": "detailed feedback paragraph"
-}
+  const prompt = `Score this ${questionType} interview answer. Return ONLY JSON:
+{"score":0-10,"technicalAccuracy":0-10,"communicationSkills":0-10,"problemSolving":0-10,"confidenceLevel":0-10,"completeness":0-10,"strengths":["..."],"weaknesses":["..."],"suggestions":["..."],"feedback":"one short paragraph"}
 
-Question (${questionType}): ${question}
-Candidate Answer: ${truncate(answer, 6000)}`;
+Q: ${truncate(question, 500)}
+A: ${truncate(answer, 3000)}`;
 
   const text = await generateText(prompt);
   return parseJSON(text);
@@ -239,6 +228,34 @@ Return ONLY valid JSON: {"recommendedSkills": ["skill1"], "reason": "brief expla
   return parseJSON(text);
 };
 
+const generateCoachReply = async ({ context, history = [], userMessage }) => {
+  const historyBlock = history.length
+    ? history.map((m) => `${m.role === 'user' ? 'Candidate' : 'Coach'}: ${m.content}`).join('\n')
+    : '(no prior messages)';
+
+  const prompt = `You are an expert interview coach on the InterviewAI platform. Help the candidate improve after a completed AI interview.
+
+Rules:
+- Be specific, encouraging, and actionable.
+- When improving an answer, show a stronger sample using THEIR themes (do not invent fake employers or credentials).
+- Use STAR for behavioral questions when relevant.
+- Keep responses concise (under 250 words unless they ask for a full rewritten answer).
+- Reference question numbers when helpful.
+
+Interview context:
+${truncate(context, 8000)}
+
+Conversation so far:
+${truncate(historyBlock, 4000)}
+
+Candidate message:
+${truncate(userMessage, 2000)}
+
+Coach reply (plain text, no JSON):`;
+
+  return generateText(prompt);
+};
+
 module.exports = {
   analyzeResume,
   generateQuestions,
@@ -246,6 +263,7 @@ module.exports = {
   generateReport,
   getRecommendedSkills,
   transcribeMedia,
+  generateCoachReply,
   GeminiQuotaError,
   GeminiBusyError,
 };

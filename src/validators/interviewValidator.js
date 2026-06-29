@@ -27,8 +27,8 @@ const submitAnswerRules = [
   body('questionId').notEmpty().withMessage('Question ID is required'),
   body('answerType')
     .optional()
-    .isIn(['text', 'audio', 'video'])
-    .withMessage('Answer type must be text, audio, or video'),
+    .isIn(['text', 'audio', 'video', 'voice'])
+    .withMessage('Answer type must be text, audio, video, or voice'),
 ];
 
 module.exports = { startInterviewRules, submitAnswerRules, INTERVIEW_ROLES: ROLES };

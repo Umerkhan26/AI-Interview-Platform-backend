@@ -18,6 +18,7 @@ const questionSchema = new mongoose.Schema(
     timeLimit: { type: Number, default: 120 },
     category: { type: String, default: '' },
     hints: [String],
+    source: { type: String, enum: ['gemini', 'custom'], default: 'gemini' },
   },
   { timestamps: true }
 );

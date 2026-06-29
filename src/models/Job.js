@@ -19,7 +19,18 @@ const jobSchema = new mongoose.Schema(
     },
     location: { type: String, default: 'Remote' },
     salary: { type: String, default: '' },
-    status: { type: String, enum: ['active', 'closed', 'draft'], default: 'active' },
+    status: { type: String, enum: ['active', 'closed', 'draft', 'suspended'], default: 'active' },
+    questionMode: {
+      type: String,
+      enum: ['gemini_only', 'custom_only', 'mixed'],
+      default: 'gemini_only',
+    },
+    customQuestionRatio: {
+      type: Number,
+      default: 40,
+      min: 10,
+      max: 80,
+    },
     applicants: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   },
   { timestamps: true }

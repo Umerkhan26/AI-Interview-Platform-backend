@@ -1,6 +1,7 @@
 const Feedback = require('../models/Feedback');
 const Interview = require('../models/Interview');
 const Job = require('../models/Job');
+const Application = require('../models/Application');
 const { canAccessInterview } = require('../utils/accessControl');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const asyncHandler = require('../utils/asyncHandler');
@@ -23,8 +24,15 @@ const submitFeedback = asyncHandler(async (req, res) => {
 
   if (req.user.role === 'candidate') {
     type = 'candidate';
-    const jobs = await Job.find({ applicants: req.user._id }).select('recruiter').limit(1);
-    toUser = jobs[0]?.recruiter || interview.candidate;
+    if (interview.job) {
+      const job = await Job.findById(interview.job).select('recruiter');
+      toUser = job?.recruiter;
+    }
+    if (!toUser) {
+      const app = await Application.findOne({ candidate: req.user._id }).sort({ updatedAt: -1 }).select('recruiter');
+      toUser = app?.recruiter;
+    }
+    if (!toUser) return sendError(res, 400, 'Could not determine recruiter for this feedback');
   } else if (req.user.role === 'recruiter') {
     type = 'recruiter';
     toUser = interview.candidate?._id || interview.candidate;

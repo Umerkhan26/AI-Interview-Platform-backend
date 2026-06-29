@@ -4,6 +4,8 @@ const User = require('../models/User');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const asyncHandler = require('../utils/asyncHandler');
 const { pushNotification } = require('../services/notificationService');
+const { sendScheduleInviteEmail } = require('../services/recruiterEmailService');
+const { logAudit } = require('../utils/auditLog');
 
 const createSchedule = asyncHandler(async (req, res) => {
   const { candidateId, jobId, scheduledAt, durationMinutes, timezone, notes } = req.body;
@@ -62,6 +64,23 @@ const createSchedule = asyncHandler(async (req, res) => {
     // schedule succeeds even if notification fails
   }
 
+  try {
+    await sendScheduleInviteEmail({
+      schedule,
+      recruiter: schedule.recruiter,
+      candidate: schedule.candidate,
+      job: schedule.job,
+    });
+  } catch {
+    // email is best-effort
+  }
+
+  await logAudit(req.user._id, 'schedule.create', {
+    targetType: 'InterviewSchedule',
+    targetId: schedule._id,
+    details: { candidateId, jobId: job?._id },
+  });
+
   sendResponse(res, 201, true, 'Interview scheduled', { schedule });
 });
 
@@ -98,7 +117,7 @@ const updateSchedule = asyncHandler(async (req, res) => {
     return sendError(res, 403, 'Not authorized');
   }
 
-  if (req.body.status === 'cancelled' && (isRecruiter || req.user.role === 'admin')) {
+  if (req.body.status === 'cancelled' && (isRecruiter || isCandidate || req.user.role === 'admin')) {
     schedule.status = 'cancelled';
   } else if (isRecruiter) {
     if (req.body.scheduledAt) {

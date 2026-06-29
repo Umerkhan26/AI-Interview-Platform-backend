@@ -9,23 +9,74 @@ const User = require('../models/User');
 const { resetBillingPeriodIfNeeded, canStartInterview } = require('../utils/billing');
 const { canAccessInterview } = require('../utils/accessControl');
 const { sendResponse, sendError } = require('../utils/apiResponse');
-const { generateQuestions, evaluateAnswer, generateReport, transcribeMedia } = require('../services/geminiService');
+const { generateQuestions, evaluateAnswer, transcribeMedia } = require('../services/geminiService');
+const { buildInterviewQuestions } = require('../utils/interviewQuestions');
+const { scheduleRemainingQuestions } = require('../utils/backgroundQuestions');
+const { processConversationTurn: runConversationTurn } = require('../services/conversationService');
 const { getMimeFromFilename } = require('../utils/mediaMime');
 const { uploadBuffer } = require('../services/cloudinaryService');
-const {
-  notifyInterviewComplete,
-  notifyRecruitersInterviewComplete,
-} = require('../services/notificationService');
 const Application = require('../models/Application');
 const InterviewSchedule = require('../models/InterviewSchedule');
 const { computeIntegrityScore } = require('../utils/proctoring');
+const { generateInterviewReport, markReportPending } = require('../utils/interviewReport');
+const { logAudit } = require('../utils/auditLog');
 const asyncHandler = require('../utils/asyncHandler');
 const { parsePagination, paginationMeta } = require('../utils/pagination');
 
-const startInterview = asyncHandler(async (req, res) => {
-  const { role, questionCount = 10, jobId } = req.body;
+const INITIAL_GEMINI_QUESTIONS = Math.min(
+  5,
+  Math.max(2, Number(process.env.INTERVIEW_INITIAL_QUESTIONS) || 3)
+);
+const DEFAULT_QUESTION_COUNT = Math.min(
+  10,
+  Math.max(5, Number(process.env.INTERVIEW_DEFAULT_COUNT) || 8)
+);
 
-  const user = await User.findById(req.user._id);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const waitForAnswerEvaluations = async (interviewId, maxMs = 12000) => {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    const pending = await Answer.countDocuments({
+      interview: interviewId,
+      isEvaluated: { $ne: true },
+    });
+    if (!pending) return;
+    await sleep(800);
+  }
+};
+
+const evaluateAnswerInBackground = async (answerId, question, finalTextAnswer, io, interviewId) => {
+  try {
+    const evaluation = await evaluateAnswer({
+      question: question.text,
+      answer: finalTextAnswer || 'No answer provided',
+      questionType: question.type,
+    });
+    await Answer.findByIdAndUpdate(answerId, {
+      evaluation: { ...evaluation, evaluatedAt: new Date() },
+      isEvaluated: true,
+    });
+    io?.to(`interview-${interviewId}`).emit('answer-evaluated', {
+      interviewId: interviewId.toString(),
+      questionId: question._id.toString(),
+    });
+  } catch {
+    // evaluation can be retried later
+  }
+};
+
+const startInterview = asyncHandler(async (req, res) => {
+  const { role, questionCount = DEFAULT_QUESTION_COUNT, jobId } = req.body;
+  const totalQuestions = Math.min(Math.max(questionCount, 1), 20);
+
+  const [user, job, resume, profile] = await Promise.all([
+    User.findById(req.user._id),
+    jobId ? Job.findById(jobId) : Promise.resolve(null),
+    Resume.findOne({ user: req.user._id, isActive: true }),
+    Profile.findOne({ user: req.user._id }),
+  ]);
+
   await resetBillingPeriodIfNeeded(user);
   const usage = canStartInterview(user);
   if (!usage.allowed) {
@@ -37,10 +88,8 @@ const startInterview = asyncHandler(async (req, res) => {
   }
 
   let interviewRole = role;
-  let job = null;
 
   if (jobId) {
-    job = await Job.findById(jobId);
     if (!job) return sendError(res, 404, 'Job not found');
     if (!job.applicants.some((id) => id.toString() === req.user._id.toString())) {
       return sendError(res, 403, 'Apply to this job before starting its interview');
@@ -49,9 +98,6 @@ const startInterview = asyncHandler(async (req, res) => {
   }
 
   if (!interviewRole) return sendError(res, 400, 'Role or job is required');
-
-  const resume = await Resume.findOne({ user: req.user._id, isActive: true });
-  const profile = await Profile.findOne({ user: req.user._id });
 
   const resumeSkills = resume?.analysis?.skills || [];
   const profileSkills = profile?.skills || [];
@@ -66,6 +112,11 @@ const startInterview = asyncHandler(async (req, res) => {
     startedAt: new Date(),
     resume: resume?._id,
     proctoring: { enabled: true, flags: [], integrityScore: 100 },
+    questionGeneration: {
+      status: 'generating',
+      expectedCount: totalQuestions,
+      pendingCount: totalQuestions,
+    },
   });
 
   if (job?._id) {
@@ -84,13 +135,20 @@ const startInterview = asyncHandler(async (req, res) => {
   await user.save();
 
   try {
-    const questions = await generateQuestions({
-      role: interviewRole,
-      skills: mergedSkills,
-      experience: resume?.analysis?.experience || profile?.experience || [],
-      resumeSummary: resume?.analysis?.summary || '',
-      jobDescription: job?.description || '',
-      count: questionCount,
+    const { questions, pendingCount } = await buildInterviewQuestions({
+      job,
+      questionCount: totalQuestions,
+      geminiLimit: INITIAL_GEMINI_QUESTIONS,
+      generateGeminiQuestions: (count, excludeTexts) =>
+        generateQuestions({
+          role: interviewRole,
+          skills: mergedSkills,
+          experience: resume?.analysis?.experience || profile?.experience || [],
+          resumeSummary: resume?.analysis?.summary || '',
+          jobDescription: job?.description || '',
+          count,
+          excludeTexts,
+        }),
     });
 
     const questionDocs = await Question.insertMany(
@@ -103,18 +161,32 @@ const startInterview = asyncHandler(async (req, res) => {
         timeLimit: q.timeLimit || 120,
         category: q.category || '',
         hints: q.hints || [],
+        source: q.source || 'gemini',
       }))
     );
 
     interview.totalQuestions = questionDocs.length;
+    interview.questionGeneration = {
+      status: pendingCount > 0 ? 'generating' : 'ready',
+      expectedCount: totalQuestions,
+      pendingCount,
+      error: '',
+    };
     await interview.save();
+
+    if (pendingCount > 0) {
+      scheduleRemainingQuestions(interview._id, req.app.get('io'));
+    }
 
     sendResponse(res, 201, true, 'Interview started', {
       interview,
       questions: questionDocs,
+      questionsGenerating: pendingCount > 0,
     });
   } catch (error) {
     await Interview.findByIdAndDelete(interview._id);
+    user.interviewsUsedThisMonth = Math.max(0, (user.interviewsUsedThisMonth || 1) - 1);
+    await user.save();
     return sendError(res, 500, 'Failed to generate questions. Please try again.');
   }
 });
@@ -277,22 +349,21 @@ const submitAnswer = asyncHandler(async (req, res) => {
     answer = await Answer.create(answerData);
   }
 
-  try {
-    const answerForEval = finalTextAnswer || 'No answer provided';
-    const evaluation = await evaluateAnswer({
-      question: question.text,
-      answer: answerForEval,
-      questionType: question.type,
-    });
+  const answerForEval = finalTextAnswer || 'No answer provided';
+  setImmediate(() => {
+    evaluateAnswerInBackground(
+      answer._id,
+      question,
+      answerForEval,
+      req.app.get('io'),
+      interview._id
+    );
+  });
 
-    answer.evaluation = { ...evaluation, evaluatedAt: new Date() };
-    answer.isEvaluated = true;
-    await answer.save();
-  } catch {
-    // Answer saved but evaluation failed - can retry later
-  }
-
-  sendResponse(res, 200, true, 'Answer submitted', { answer });
+  sendResponse(res, 200, true, 'Answer submitted', {
+    answer: { ...answer.toObject(), isEvaluated: false },
+    evaluating: true,
+  });
 });
 
 const completeInterview = asyncHandler(async (req, res) => {
@@ -301,6 +372,8 @@ const completeInterview = asyncHandler(async (req, res) => {
     candidate: req.user._id,
   });
   if (!interview) return sendError(res, 404, 'Interview not found');
+
+  await waitForAnswerEvaluations(interview._id);
 
   const answers = await Answer.find({ interview: interview._id }).populate('question');
 
@@ -325,54 +398,45 @@ const completeInterview = asyncHandler(async (req, res) => {
     );
   }
 
-  try {
-    const reportData = await generateReport({
-      role: interview.role,
-      answers: answers.map((a) => ({
-        question: a.question?.text,
-        type: a.question?.type,
-        evaluation: a.evaluation,
-      })),
-      overallScores: {
-        technical: avgScore('technicalAccuracy'),
-        communication: avgScore('communicationSkills'),
-        problemSolving: avgScore('problemSolving'),
-      },
+  await markReportPending(interview, req.user._id, '');
+  await logAudit(req.user._id, 'interview.complete', {
+    targetType: 'Interview',
+    targetId: interview._id,
+    details: { score: interview.overallScore, reportStatus: 'generating' },
+  });
+
+  const io = req.app.get('io');
+  sendResponse(res, 200, true, 'Interview completed', {
+    interview,
+    reportStatus: 'generating',
+  });
+
+  setImmediate(() => {
+    generateInterviewReport(interview, req.user, io).catch((err) => {
+      markReportPending(interview, req.user._id, err.message);
     });
+  });
+});
 
-    const historicalInterviews = await Interview.find({
-      candidate: req.user._id,
-      status: 'completed',
-    }).sort({ completedAt: 1 });
+const retryReport = asyncHandler(async (req, res) => {
+  const interview = await Interview.findOne({
+    _id: req.params.id,
+    candidate: req.user._id,
+    status: 'completed',
+  });
+  if (!interview) return sendError(res, 404, 'Completed interview not found');
 
-    const report = await Report.findOneAndUpdate(
-      { interview: interview._id },
-      {
-        interview: interview._id,
-        candidate: req.user._id,
-        ...reportData,
-        performanceTrend: historicalInterviews.map((i) => ({
-          date: i.completedAt,
-          score: i.overallScore,
-        })),
-      },
-      { upsert: true, new: true }
-    );
+  const existing = await Report.findOne({ interview: interview._id });
+  if (existing?.generationStatus === 'ready' && (existing.overallScore > 0 || existing.strengths?.length)) {
+    return sendResponse(res, 200, true, 'Report already available', { report: existing });
+  }
 
-    const io = req.app.get('io');
-    const score = interview.overallScore ?? 0;
-    await notifyInterviewComplete(req.user._id, interview._id, score, io);
-    await notifyRecruitersInterviewComplete(
-      req.user._id,
-      req.user.name,
-      interview._id,
-      score,
-      io
-    );
-
-    sendResponse(res, 200, true, 'Interview completed', { interview, report });
-  } catch {
-    sendResponse(res, 200, true, 'Interview completed (report generation pending)', { interview });
+  try {
+    const report = await generateInterviewReport(interview, req.user, req.app.get('io'));
+    sendResponse(res, 200, true, 'Report generated', { report });
+  } catch (err) {
+    await markReportPending(interview, req.user._id, err.message);
+    return sendError(res, 500, 'Report generation failed. Please try again later.');
   }
 });
 
@@ -489,6 +553,79 @@ const getInterviewReplay = asyncHandler(async (req, res) => {
   });
 });
 
+const processConversationTurn = asyncHandler(async (req, res) => {
+  const { questionId, userText } = req.body;
+
+  const interview = await Interview.findOne({
+    _id: req.params.id,
+    candidate: req.user._id,
+    status: 'in_progress',
+  });
+  if (!interview) return sendError(res, 404, 'Interview not found or not in progress');
+
+  const question = await Question.findById(questionId);
+  if (!question || question.interview.toString() !== interview._id.toString()) {
+    return sendError(res, 404, 'Question not found');
+  }
+
+  let answer = await Answer.findOne({ interview: interview._id, question: questionId });
+  const turns = answer?.conversation?.turns?.length
+    ? answer.conversation.turns.map((t) => ({ role: t.role, content: t.content, type: t.type || '' }))
+    : [{ role: 'assistant', content: question.text, type: 'question' }];
+
+  if (userText?.trim()) {
+    turns.push({ role: 'user', content: userText.trim(), type: 'answer' });
+  }
+
+  const { reply, action } = await runConversationTurn({
+    question: question.text,
+    questionType: question.type,
+    role: interview.role,
+    turns,
+  });
+
+  turns.push({ role: 'assistant', content: reply, type: action });
+
+  const transcript = turns
+    .filter((t) => t.role === 'user')
+    .map((t) => t.content)
+    .join(' ')
+    .trim();
+
+  answer = await Answer.findOneAndUpdate(
+    { interview: interview._id, question: questionId },
+    {
+      interview: interview._id,
+      question: questionId,
+      candidate: req.user._id,
+      answerType: 'conversation',
+      textAnswer: transcript,
+      conversation: { turns, status: action },
+      isEvaluated: false,
+    },
+    { upsert: true, new: true }
+  );
+
+  if (action === 'wrap_up' && transcript) {
+    setImmediate(() => {
+      evaluateAnswerInBackground(
+        answer._id,
+        question,
+        transcript,
+        req.app.get('io'),
+        interview._id
+      );
+    });
+  }
+
+  sendResponse(res, 200, true, 'Conversation turn processed', {
+    assistantText: reply,
+    action,
+    transcript,
+    turnCount: turns.length,
+  });
+});
+
 module.exports = {
   startInterview,
   getInterviews,
@@ -496,6 +633,8 @@ module.exports = {
   getInterviewReplay,
   updateProgress,
   submitAnswer,
+  processConversationTurn,
   completeInterview,
+  retryReport,
   logProctoringEvent,
 };

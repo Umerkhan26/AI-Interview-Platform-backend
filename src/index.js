@@ -1,4 +1,7 @@
 require('dotenv').config();
+const { initSentry } = require('./utils/sentry');
+initSentry();
+
 const validateEnv = require('./config/env');
 validateEnv();
 
@@ -28,11 +31,17 @@ const billingRoutes = require('./routes/billingRoutes');
 const scheduleRoutes = require('./routes/scheduleRoutes');
 const featureRoutes = require('./routes/featureRoutes');
 const publicRoutes = require('./routes/publicRoutes');
+const adminRoutes = require('./routes/adminRoutes');
+const announcementRoutes = require('./routes/announcementRoutes');
+const coachRoutes = require('./routes/coachRoutes');
 
 connectDB();
 
 const app = express();
 const server = http.createServer(app);
+
+const { verifySmtp, getSmtpStatus } = require('./services/emailService');
+verifySmtp();
 
 const io = new Server(server, {
   cors: {
@@ -59,7 +68,11 @@ app.use(morgan('dev'));
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 app.get('/api/health', (req, res) => {
-  res.json({ success: true, message: 'AI Interview Platform API is running' });
+  res.json({
+    success: true,
+    message: 'AI Interview Platform API is running',
+    smtp: getSmtpStatus(),
+  });
 });
 
 app.use('/api/auth', authRoutes);
@@ -75,6 +88,9 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/schedules', scheduleRoutes);
 app.use('/api/features', featureRoutes);
 app.use('/api/public', publicRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/announcements', announcementRoutes);
+app.use('/api/coach', coachRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

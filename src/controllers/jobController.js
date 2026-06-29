@@ -2,7 +2,9 @@ const Job = require('../models/Job');
 const User = require('../models/User');
 const Profile = require('../models/Profile');
 const Interview = require('../models/Interview');
+const Offer = require('../models/Offer');
 const Application = require('../models/Application');
+const { buildApplicationTimeline } = require('../utils/applicationTimeline');
 const Resume = require('../models/Resume');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const { calculateJobMatch, getCandidateSkills, analyzeSkillGap } = require('../utils/jobMatch');
@@ -14,8 +16,16 @@ const {
   notifyApplicationStatusUpdate,
   notifyInterviewInvite,
 } = require('../services/notificationService');
+const {
+  sendApplicationReceivedEmail,
+  sendStatusChangeEmail,
+} = require('../services/recruiterEmailService');
+const { logAudit } = require('../utils/auditLog');
 
-const JOB_FIELDS = ['title', 'description', 'role', 'skills', 'experienceLevel', 'location', 'salary', 'status'];
+const JOB_FIELDS = [
+  'title', 'description', 'role', 'skills', 'experienceLevel', 'location', 'salary', 'status',
+  'questionMode', 'customQuestionRatio',
+];
 
 const pickJobFields = (body) => {
   const data = {};
@@ -24,6 +34,9 @@ const pickJobFields = (body) => {
   });
   if (data.skills && !Array.isArray(data.skills)) {
     data.skills = String(data.skills).split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  if (data.customQuestionRatio !== undefined) {
+    data.customQuestionRatio = Math.min(80, Math.max(10, Number(data.customQuestionRatio) || 40));
   }
   return data;
 };
@@ -89,6 +102,8 @@ const getJobs = asyncHandler(async (req, res) => {
         matchedSkills: gap.matchedSkills,
         missingSkills: gap.missingSkills,
         summary: gap.summary,
+        breakdown: gap.breakdown,
+        tips: gap.tips,
       };
       return obj;
     });
@@ -154,21 +169,34 @@ const getMyApplications = asyncHandler(async (req, res) => {
   const interviews = await Interview.find({
     candidate: req.user._id,
     job: { $in: jobIds },
-  }).select('job status overallScore');
+  }).select('job status overallScore completedAt updatedAt');
+
+  const offers = await Offer.find({
+    candidate: req.user._id,
+    job: { $in: jobIds },
+  }).select('job status createdAt updatedAt salary');
 
   const interviewByJob = Object.fromEntries(
     interviews.map((i) => [i.job?.toString(), i])
   );
+  const offerByJob = Object.fromEntries(
+    offers.map((o) => [o.job?.toString(), o])
+  );
+
+  const candidateSkills = await getCandidateSkills(req.user._id, Resume, Profile);
 
   let list = applications.map((app) => {
     const job = jobMap[app.job.toString()];
     const interview = interviewByJob[app.job.toString()];
+    const offer = offerByJob[app.job.toString()];
     let appStatus = app.status;
     if (appStatus === 'applied' && interview?.status === 'completed') appStatus = 'interviewed';
+    const skillGap = job ? analyzeSkillGap(job, candidateSkills) : null;
     return {
       _id: app._id,
       status: appStatus,
       matchScore: app.matchScore,
+      skillGap,
       appliedAt: app.createdAt,
       updatedAt: app.updatedAt,
       job: job
@@ -186,8 +214,23 @@ const getMyApplications = asyncHandler(async (req, res) => {
             _id: interview._id,
             status: interview.status,
             overallScore: interview.overallScore,
+            completedAt: interview.completedAt,
+            updatedAt: interview.updatedAt,
           }
         : null,
+      offer: offer
+        ? {
+            _id: offer._id,
+            status: offer.status,
+            salary: offer.salary,
+            createdAt: offer.createdAt,
+          }
+        : null,
+      timeline: buildApplicationTimeline(
+        { ...app.toObject(), status: appStatus },
+        interview,
+        offer
+      ),
     };
   });
 
@@ -226,7 +269,8 @@ const applyToJob = asyncHandler(async (req, res) => {
   await job.save();
 
   const candidateSkills = await getCandidateSkills(req.user._id, Resume, Profile);
-  const matchScore = calculateJobMatch(job, candidateSkills);
+  const gap = analyzeSkillGap(job, candidateSkills);
+  const matchScore = gap.matchScore;
 
   await Application.findOneAndUpdate(
     { job: job._id, candidate: req.user._id },
@@ -257,10 +301,37 @@ const applyToJob = asyncHandler(async (req, res) => {
     // application saved; notification is best-effort
   }
 
+  let emailSent = false;
+  try {
+    const emailResult = await sendApplicationReceivedEmail({
+      recruiterId: job.recruiter,
+      candidateId: req.user._id,
+      jobId: job._id,
+    });
+    emailSent = emailResult?.sent === true;
+    console.log(`[email] application_received → ${req.user.email}`, emailResult);
+  } catch (err) {
+    console.error('[email] application_received failed:', err.message);
+  }
+
+  await logAudit(req.user._id, 'application.submit', {
+    targetType: 'Job',
+    targetId: job._id,
+    details: { matchScore, emailSent },
+  });
+
   sendResponse(res, 200, true, 'Application submitted', {
     job,
     matchScore,
+    skillGap: {
+      matchedSkills: gap.matchedSkills,
+      missingSkills: gap.missingSkills,
+      summary: gap.summary,
+      breakdown: gap.breakdown,
+      tips: gap.tips,
+    },
     interviewInviteSent: matchScore >= 70,
+    emailSent,
   });
 });
 
@@ -381,7 +452,13 @@ const getJobApplicants = asyncHandler(async (req, res) => {
   const job = await Job.findOne({ _id: req.params.id, recruiter: req.user._id });
   if (!job) return sendError(res, 404, 'Job not found');
 
-  const jobInfo = { _id: job._id, title: job.title, role: job.role };
+  const jobInfo = {
+    _id: job._id,
+    title: job.title,
+    role: job.role,
+    questionMode: job.questionMode,
+    customQuestionRatio: job.customQuestionRatio,
+  };
 
   if (!job.applicants.length) {
     return sendResponse(res, 200, true, 'Applicants fetched', {
@@ -512,15 +589,29 @@ const updateApplicant = asyncHandler(async (req, res) => {
   );
 
   const io = req.app.get('io');
+  let emailSent = false;
   if (newStatus && ['shortlisted', 'rejected', 'interviewed'].includes(newStatus)) {
     try {
       await notifyApplicationStatusUpdate(candidateId, job.title, newStatus, job._id, io);
-    } catch {
-      // saved
+      const emailResult = await sendStatusChangeEmail({
+        recruiterId: job.recruiter,
+        candidateId,
+        jobId: job._id,
+        status: newStatus,
+      });
+      emailSent = emailResult?.sent === true;
+    } catch (err) {
+      console.error('[email] status change failed:', err.message);
     }
   }
 
-  sendResponse(res, 200, true, 'Applicant updated', { application });
+  await logAudit(req.user._id, 'applicant.update', {
+    targetType: 'Application',
+    targetId: application._id,
+    details: { candidateId, status: newStatus, emailSent },
+  });
+
+  sendResponse(res, 200, true, 'Applicant updated', { application, emailSent });
 });
 
 const updatePipelineStage = asyncHandler(async (req, res) => {
@@ -547,10 +638,22 @@ const updatePipelineStage = asyncHandler(async (req, res) => {
   if (['shortlisted', 'rejected', 'interviewed'].includes(stage)) {
     try {
       await notifyApplicationStatusUpdate(candidateId, job.title, stage, job._id, io);
+      await sendStatusChangeEmail({
+        recruiterId: job.recruiter,
+        candidateId,
+        jobId: job._id,
+        status: stage,
+      });
     } catch {
       // saved
     }
   }
+
+  await logAudit(req.user._id, 'applicant.pipeline', {
+    targetType: 'Application',
+    targetId: application._id,
+    details: { candidateId, stage },
+  });
 
   sendResponse(res, 200, true, 'Pipeline stage updated', { application });
 });
@@ -680,10 +783,22 @@ const updateApplicantStatus = asyncHandler(async (req, res) => {
   if (status === 'shortlisted' || status === 'rejected') {
     try {
       await notifyApplicationStatusUpdate(candidateId, job.title, status, job._id, io);
+      await sendStatusChangeEmail({
+        recruiterId: job.recruiter,
+        candidateId,
+        jobId: job._id,
+        status,
+      });
     } catch {
       // status saved; notification is best-effort
     }
   }
+
+  await logAudit(req.user._id, 'applicant.status', {
+    targetType: 'Application',
+    targetId: application._id,
+    details: { candidateId, status },
+  });
 
   sendResponse(res, 200, true, 'Applicant status updated', { application });
 });

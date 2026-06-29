@@ -1,25 +1,32 @@
 const EmailTemplate = require('../models/EmailTemplate');
 const { sendResponse, sendError } = require('../utils/apiResponse');
 const asyncHandler = require('../utils/asyncHandler');
+const { DEFAULT_HIRING_BODIES } = require('../utils/emailLayout');
 
 const DEFAULT_TEMPLATES = [
   {
     name: 'Application Received',
     type: 'application_received',
-    subject: 'We received your application for {{jobTitle}}',
-    body: 'Hi {{candidateName}},\n\nThank you for applying to {{jobTitle}}. We will review your profile and get back to you soon.\n\nBest regards,\n{{companyName}}',
+    subject: 'Application received — {{jobTitle}} at {{companyName}}',
+    body: DEFAULT_HIRING_BODIES.application_received,
   },
   {
     name: 'Interview Invite',
     type: 'interview_invite',
-    subject: 'Interview invitation — {{jobTitle}}',
-    body: 'Hi {{candidateName}},\n\nYou are invited to complete an AI interview for {{jobTitle}}. Please log in to your dashboard to begin.\n\n{{companyName}}',
+    subject: 'You\'re shortlisted — {{jobTitle}} at {{companyName}}',
+    body: DEFAULT_HIRING_BODIES.interview_invite,
   },
   {
     name: 'Rejection',
     type: 'rejection',
     subject: 'Update on your application — {{jobTitle}}',
-    body: 'Hi {{candidateName}},\n\nThank you for your interest in {{jobTitle}}. After careful review, we will not be moving forward at this time.\n\nWe wish you the best.\n{{companyName}}',
+    body: DEFAULT_HIRING_BODIES.rejection,
+  },
+  {
+    name: 'Job Offer',
+    type: 'offer',
+    subject: 'Job offer — {{jobTitle}} at {{companyName}}',
+    body: DEFAULT_HIRING_BODIES.offer,
   },
 ];
 
@@ -29,6 +36,20 @@ const getTemplates = asyncHandler(async (req, res) => {
     templates = await EmailTemplate.insertMany(
       DEFAULT_TEMPLATES.map((t) => ({ ...t, recruiter: req.user._id, isDefault: true }))
     );
+  } else {
+    await Promise.all(
+      DEFAULT_TEMPLATES.map(async (def) => {
+        const existing = templates.find((t) => t.type === def.type && t.isDefault);
+        if (!existing) return;
+        if (existing.subject !== def.subject || existing.body !== def.body || existing.name !== def.name) {
+          await EmailTemplate.updateOne(
+            { _id: existing._id },
+            { subject: def.subject, body: def.body, name: def.name }
+          );
+        }
+      })
+    );
+    templates = await EmailTemplate.find({ recruiter: req.user._id }).sort({ type: 1 });
   }
   sendResponse(res, 200, true, 'Email templates fetched', { templates });
 });
